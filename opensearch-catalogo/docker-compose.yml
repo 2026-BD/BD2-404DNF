@@ -1,0 +1,30 @@
+services:
+  opensearch:
+    image: opensearchproject/opensearch:3.5.0
+    container_name: opensearch
+    environment:
+      - discovery.type=single-node
+      - DISABLE_SECURITY_PLUGIN=true # Disabilita HTTPS e password per lo sviluppo locale
+      - OPENSEARCH_JAVA_OPTS=-Xms1g -Xmx1g # Alloca 1GB di RAM
+      - bootstrap.memory_lock=true # Evita lo swapping su disco per mantenere le performance
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data # Fondamentale: salva i dati NDJSON sul disco
+    ports:
+      - "9200:9200" # Porta per le API (quella usata dal tuo script curl e dal Java di Benito)
+      - "9600:9600" # Performance Analyzer
+    networks:
+      - search_network
+
+volumes:
+  opensearch_data: # Definisce il volume per non perdere i dati al riavvio
+
+networks:
+  search_network:
+    driver: bridge
