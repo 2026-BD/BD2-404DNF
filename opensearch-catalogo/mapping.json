@@ -1,0 +1,98 @@
+{
+  "settings": {
+    "analysis": {
+      "filter": {
+        "it_stop": { "type": "stop", "stopwords": "_italian_" },
+        "it_stemmer": { "type": "stemmer", "language": "italian" },
+        "en_stop": { "type": "stop", "stopwords": "_english_" },
+        "en_stemmer": { "type": "stemmer", "language": "english" },
+        "synonym_filter": {
+          "type": "synonym",
+          "synonyms": [
+            "interruttore, switch",
+            "presa, socket",
+            "quadro, panel",
+            "cavo, cable",
+            "spina, plug"
+          ]
+        }
+      },
+      "analyzer": {
+        "it_catalog_analyzer": {
+          "tokenizer": "standard",
+          "filter": ["lowercase", "asciifolding", "it_stop", "synonym_filter", "it_stemmer"]
+        },
+        "en_catalog_analyzer": {
+          "tokenizer": "standard",
+          "filter": ["lowercase", "asciifolding", "en_stop", "en_stemmer"]
+        }
+      },
+      "normalizer": {
+        "lowercase_normalizer": {
+          "type": "custom",
+          "filter": ["lowercase", "asciifolding"]
+        }
+      }
+    }
+  },
+  "mappings": {
+    "properties": {
+      "id": { "type": "keyword" },
+      "codice_modello": { "type": "keyword" },
+      "ean": { "type": "keyword" },
+      "titolo_interno": {
+        "type": "text",
+        "analyzer": "it_catalog_analyzer",
+        "fields": { "keyword": { "type": "keyword", "ignore_above": 256 } }
+      },
+     "titolo_inglese": {
+        "type": "text",
+        "analyzer": "en_catalog_analyzer",
+        "fields": {
+          "keyword": {
+            "type": "keyword",
+            "ignore_above": 256
+          }
+        }
+      },
+      "titolo_seo": {
+        "type": "text",
+        "analyzer": "it_catalog_analyzer",
+        "fields": {
+          "keyword": {
+            "type": "keyword",
+            "ignore_above": 256
+          }
+        }
+      },
+      "descrizione_seo": { "type": "text", "analyzer": "it_catalog_analyzer" },
+      "descrizione_completa": { "type": "text", "analyzer": "it_catalog_analyzer" },
+      "descrizione_inglese": { "type": "text", "analyzer": "en_catalog_analyzer" },
+      "tag": {
+        "type": "text",
+        "analyzer": "it_catalog_analyzer",
+        "fields": { "raw": { "type": "keyword", "normalizer": "lowercase_normalizer" } }
+      },
+      "brand": {
+        "type": "keyword",
+        "normalizer": "lowercase_normalizer",
+        "fields": { "text": { "type": "text", "analyzer": "standard" } }
+      },
+      "categoria": {
+        "type": "keyword",
+        "normalizer": "lowercase_normalizer",
+        "fields": { "text": { "type": "text", "analyzer": "standard" } }
+      },
+      "grado_ip": { "type": "keyword", "normalizer": "lowercase_normalizer" },
+      "moduli_din": { "type": "integer" },
+      "disponibilita": { "type": "integer" },
+      "prezzo": { "type": "float" },
+      "visualizzazioni": { "type": "integer" },
+      "voti": { "type": "integer" },
+      "acquisti": { "type": "integer" },
+      "immagine_url": { "type": "keyword", "index": false },
+      "brand_img": { "type": "keyword", "index": false },
+      "suggest": { "type": "completion" }
+    }
+  }
+}
