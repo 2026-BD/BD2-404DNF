@@ -1,26 +1,81 @@
 package it.unisa.bd2.searchapi.controller;
 
 import it.unisa.bd2.searchapi.service.SearchService;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.RequestParam;
 import tools.jackson.databind.JsonNode;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
+import java.util.Map;
+
 @RestController
+@Validated
 public class SearchController {
 
+    /*
+     * Il controller riceve le richieste HTTP dall'utente o dal frontend
+     * e delega la logica applicativa al SearchService.
+     */
     private final SearchService searchService;
 
     public SearchController(SearchService searchService) {
         this.searchService = searchService;
     }
 
+    /*
+     * Endpoint di test per verificare che OpenSearch sia raggiungibile.
+     *
+     * Issue 03:
+     * serve a controllare che il backend Spring Boot riesca
+     * a comunicare con OpenSearch.
+     *
+     * URL di esempio:
+     * GET http://localhost:8080/api/opensearch/status
+     */
     @GetMapping("/api/opensearch/status")
     public JsonNode testConnection() {
         return searchService.testConnection();
     }
 
+    /*
+     * Endpoint di test per verificare che l'indice configurato esista.
+     *
+     * Issue 03:
+     * controlla la presenza dell'indice catalogo_prodotti,
+     * o comunque dell'indice indicato in application.properties.
+     *
+     * URL di esempio:
+     * GET http://localhost:8080/api/opensearch/index
+     */
     @GetMapping("/api/opensearch/index")
     public JsonNode testIndex() {
         return searchService.testIndex();
+    }
+
+    /*
+     * Endpoint principale per la ricerca testuale nel catalogo.
+     *
+     * Issue 04:
+     * espone una API REST che permette di cercare prodotti
+     * usando query testuali anche incomplete o con piccoli errori.
+     *
+     * Parametri:
+     * - q: testo cercato dall'utente. Non può essere vuoto.
+     * - size: numero massimo di risultati. Valore minimo 1, massimo 50.
+     *
+     * URL di esempio:
+     * GET http://localhost:8080/api/search?q=adatatore%20bianco&size=10
+     */
+    @GetMapping("/api/search")
+    public List<Map<String, Object>> search(
+            @RequestParam("q") @NotBlank String query,
+            @RequestParam(defaultValue = "10") @Min(1) @Max(50) int size
+    ) {
+        return searchService.search(query, size);
     }
 }
