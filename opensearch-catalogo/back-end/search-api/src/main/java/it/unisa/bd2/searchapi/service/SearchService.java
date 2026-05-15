@@ -284,4 +284,218 @@ public class SearchService {
             throw new RuntimeException("Errore durante la ricerca su OpenSearch", e);
         }
     }
+
+    /*
+     * Metodo per autocomplete.
+     *
+     * Issue 06:
+     * Usa il completion suggester di OpenSearch sul campo "suggest".
+     *
+     *
+     * Questo metodo è pensato per completare prefissi digitati dall'utente.
+     *
+     * Esempio:
+     * lav -> LAVATRICE, LAVACRISTALLI, LAVAMOTORI
+     */
+    public List<Map<String, Object>> autocomplete(String query, int size) {
+        if (query == null || query.isBlank()) {
+            return List.of();
+        }
+
+        try {
+            Map<String, Object> requestBody = Map.of(
+                    "size", 0,
+                    "suggest", Map.of(
+                            "product-suggest", Map.of(
+                                    "prefix", query,
+                                    "completion", Map.of(
+                                            "field", "suggest",
+                                            "size", size,
+                                            "skip_duplicates", true
+                                    )
+                            )
+                    )
+            );
+
+            String jsonBody = objectMapper.writeValueAsString(requestBody);
+
+            String url = scheme + "://" + host + ":" + port + "/" + indexName + "/_search";
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
+                    .build();
+
+            HttpResponse<String> response = httpClient.send(
+                    request,
+                    HttpResponse.BodyHandlers.ofString()
+            );
+
+            if (response.statusCode() >= 400) {
+                throw new RuntimeException(
+                        "Errore OpenSearch HTTP " + response.statusCode() + ": " + response.body()
+                );
+            }
+
+            JsonNode root = objectMapper.readTree(response.body());
+
+            JsonNode options = root
+                    .path("suggest")
+                    .path("product-suggest")
+                    .path(0)
+                    .path("options");
+
+            List<Map<String, Object>> suggestions = new ArrayList<>();
+
+            for (JsonNode option : options) {
+                Map<String, Object> suggestion = new LinkedHashMap<>();
+
+                String matchedText = option.path("text").asText();
+                JsonNode sourceNode = option.path("_source");
+
+                String titoloInterno = sourceNode.path("titolo_interno").asText(matchedText);
+
+                suggestion.put("text", titoloInterno);
+                suggestion.put("matched_text", matchedText);
+                suggestion.put("_score", option.path("_score").asDouble());
+
+                if (!sourceNode.isMissingNode() && !sourceNode.isNull()) {
+                    suggestion.put("id", sourceNode.path("id").asText(null));
+                    suggestion.put("codice_modello", sourceNode.path("codice_modello").asText(null));
+                    suggestion.put("ean", sourceNode.path("ean").asText(null));
+                    suggestion.put("titolo_interno", sourceNode.path("titolo_interno").asText(null));
+                    suggestion.put("brand", sourceNode.path("brand").asText(null));
+                    suggestion.put("categoria", sourceNode.path("categoria").asText(null));
+                    suggestion.put(
+                            "prezzo",
+                            sourceNode.path("prezzo").isMissingNode()
+                                    ? null
+                                    : sourceNode.path("prezzo").asDouble()
+                    );
+                    suggestion.put("immagine_url", sourceNode.path("immagine_url").asText(null));
+                }
+
+                suggestions.add(suggestion);
+            }
+
+            return suggestions;
+
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Autocomplete interrotto durante la chiamata a OpenSearch", e);
+        } catch (IOException e) {
+            throw new RuntimeException("Errore durante l'autocomplete su OpenSearch", e);
+        }
+    }
+
+
+    /*
+     * Metodo per query suggestion avanzata.
+     *
+     * Issue 06:
+     * Usa il term suggester di OpenSearch sul campo "query_suggest_text".
+     *
+     * Questo campo NON deve usare stemmer, altrimenti i suggerimenti possono
+     * diventare poco leggibili, ad esempio "lavatric" invece di "lavatrice".
+     *
+     * Esempio:
+     * lavatrce -> lavatrice
+     * interrutore -> interruttore
+     */
+    public Map<String, Object> querySuggest(String query, int size) {
+        if (query == null || query.isBlank()) {
+            Map<String, Object> emptyResult = new LinkedHashMap<>();
+            emptyResult.put("original", "");
+            emptyResult.put("suggestions", List.of());
+            return emptyResult;
+        }
+
+        try {
+            Map<String, Object> termOptions = new LinkedHashMap<>();
+            termOptions.put("field", "query_suggest_text");
+            termOptions.put("size", size);
+            termOptions.put("suggest_mode", "missing");
+            termOptions.put("sort", "score");
+            termOptions.put("max_edits", 2);
+            termOptions.put("prefix_length", 1);
+            termOptions.put("min_word_length", 3);
+
+            Map<String, Object> suggestQuery = new LinkedHashMap<>();
+            suggestQuery.put("term", termOptions);
+
+            Map<String, Object> suggestBody = new LinkedHashMap<>();
+            suggestBody.put("text", query);
+            suggestBody.put("suggest-query", suggestQuery);
+
+            Map<String, Object> requestBody = new LinkedHashMap<>();
+            requestBody.put("size", 0);
+            requestBody.put("suggest", suggestBody);
+
+            String jsonBody = objectMapper.writeValueAsString(requestBody);
+
+            String url = scheme + "://" + host + ":" + port + "/" + indexName + "/_search";
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
+                    .build();
+
+            HttpResponse<String> response = httpClient.send(
+                    request,
+                    HttpResponse.BodyHandlers.ofString()
+            );
+
+            if (response.statusCode() >= 400) {
+                throw new RuntimeException(
+                        "Errore OpenSearch HTTP " + response.statusCode() + ": " + response.body()
+                );
+            }
+
+            JsonNode root = objectMapper.readTree(response.body());
+
+            List<String> suggestions = new ArrayList<>();
+
+            collectSuggestions(
+                    root.path("suggest").path("suggest-query"),
+                    suggestions,
+                    size
+            );
+
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("original", query);
+            result.put("suggestions", suggestions);
+
+            return result;
+
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Query suggestion interrotta durante la chiamata a OpenSearch", e);
+        } catch (IOException e) {
+            throw new RuntimeException("Errore durante la query suggestion su OpenSearch", e);
+        }
+    }
+
+
+    /* Issue 06:
+     * Estrae i suggerimenti restituiti dal term suggester.
+     */
+    private void collectSuggestions(JsonNode suggestionNodes, List<String> suggestions, int maxSize) {
+        for (JsonNode tokenSuggestion : suggestionNodes) {
+            JsonNode options = tokenSuggestion.path("options");
+
+            for (JsonNode option : options) {
+                String text = option.path("text").asText();
+
+                if (text != null && !text.isBlank() && !suggestions.contains(text)) {
+                    suggestions.add(text);
+                }
+
+                if (suggestions.size() >= maxSize) {
+                    return;
+                }
+            }
+        }
+    }
 }

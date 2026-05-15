@@ -78,4 +78,53 @@ public class SearchController {
     ) {
         return searchService.search(query, size);
     }
+
+
+    /*
+     * Endpoint per autocomplete.
+     *
+     * Issue 06:
+     * restituisce suggerimenti mentre l'utente digita.
+     *
+     * Esempio:
+     * lav -> LAVATRICE, LAVACRISTALLI, LAVAMOTORI
+     *
+     * MAC:
+     * curl -i "http://localhost:8080/api/search/autocomplete?q=lav&size=10"
+     *
+     * WINDOWS POWERSHELL:
+     * curl.exe -i "http://localhost:8080/api/search/autocomplete?q=lav&size=10"
+     *
+     */
+    @GetMapping("/api/search/autocomplete")
+    public List<Map<String, Object>> autocomplete(
+            @RequestParam("q") @NotBlank String query,
+            @RequestParam(defaultValue = "10") @Min(1) @Max(20) int size
+    ) {
+        return searchService.autocomplete(query, size);
+    }
+
+    /*
+     * Endpoint per query suggestion avanzata.
+     *
+     * Issue 06:
+     * suggerisce correzioni per query con errori di battitura.
+     *
+     * Esempio:
+     * lavatrce -> lavatrice
+     *
+     * MAC:
+     * curl -i "http://localhost:8080/api/search/query-suggest?q=lavatrce&size=5"
+     *
+     * WINDOWS POWERSHELL:
+     * curl.exe -i "http://localhost:8080/api/search/query-suggest?q=lavatrce&size=5"
+     *
+     */
+    @GetMapping("/api/search/query-suggest")
+    public Map<String, Object> querySuggest(
+            @RequestParam("q") @NotBlank String query,
+            @RequestParam(defaultValue = "5") @Min(1) @Max(10) int size
+    ) {
+        return searchService.querySuggest(query, size);
+    }
 }

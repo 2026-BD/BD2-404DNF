@@ -59,6 +59,10 @@
         "en_catalog_analyzer": {
           "tokenizer": "standard",
           "filter": ["lowercase", "asciifolding", "en_stop", "en_stemmer"]
+        },
+        "suggest_clean_analyzer": {
+          "tokenizer": "standard",
+          "filter": ["lowercase", "asciifolding"]
         }
       },
       "normalizer": {
@@ -126,7 +130,15 @@
       "acquisti": { "type": "integer" },
       "immagine_url": { "type": "keyword", "index": false },
       "brand_img": { "type": "keyword", "index": false },
-      "suggest": { "type": "completion" }
+      "suggest": {
+        "type": "completion",
+        "analyzer": "suggest_clean_analyzer",
+        "search_analyzer": "suggest_clean_analyzer"
+      },
+      "query_suggest_text": {
+        "type": "text",
+        "analyzer": "suggest_clean_analyzer"
+      }
     }
   }
 }
