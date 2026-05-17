@@ -286,6 +286,172 @@ public class SearchService {
     }
 
     /*
+     * Metodo per la ricerca testuale avanzata nel catalogo con ordinamento personalizzato.
+     *
+     * Issue 05:
+     * Implementa un algoritmo di ranking tramite function_score.
+     * L'obiettivo è combinare la rilevanza testuale di base
+     * con attributi di business significativi (disponibilità, vendite, views, voti)
+     * per restituire prima i prodotti più pertinenti e utili per l'utente.
+     */
+    public List<Map<String, Object>> rankedSearch(String query, int size) {
+        if (query == null || query.isBlank()) {
+            return List.of();
+        }
+
+        try {
+            /*
+             * Corpo della query testuale di base (Logica Issue 04).
+             *
+             * Contiene le regole per la ricerca dei prodotti:
+             * - term su ean e codice_modello: ricerca esatta con boost alti.
+             * - multi_match: ricerca full-text sui campi descrittivi con
+             * tolleranza agli errori e pesatura (es. titolo_interno^5).
+             */
+            Map<String, Object> boolQuery = Map.of(
+                    "should", List.of(
+                            Map.of("term", Map.of("ean", Map.of("value", query, "boost", 10))),
+                            Map.of("term", Map.of("codice_modello", Map.of("value", query, "boost", 8))),
+                            Map.of("multi_match", Map.of(
+                                    "query", query,
+                                    "fields", List.of(
+                                            "titolo_interno^5",
+                                            "titolo_seo^4",
+                                            "descrizione_seo^3",
+                                            "descrizione_completa^2",
+                                            "tag^2",
+                                            "brand.text^2",
+                                            "categoria.text"
+                                    ),
+                                    "fuzziness", "AUTO",
+                                    "operator", "or",
+                                    "lenient", true
+                            ))
+                    ),
+                    "minimum_should_match", 1
+            );
+
+            /*
+             * Nuova struttura della richiesta a OpenSearch per il Ranking.
+             *
+             * Issue 05:
+             * La boolQuery viene racchiusa all'interno di una function_score.
+             * Questo permette di alterare il punteggio base (_score) testuale
+             * applicando funzioni matematiche basate su campi numerici specifici.
+             */
+            Map<String, Object> requestBody = Map.of(
+                    "size", size,
+                    "query", Map.of(
+                            "function_score", Map.of(
+                                    "query", Map.of("bool", boolQuery),
+                                    "functions", List.of(
+                                            /*
+                                             * 1. Boost per DISPONIBILITÀ:
+                                             * Se il prodotto è in magazzino (disponibilita > 0),
+                                             * il punteggio complessivo viene moltiplicato per 1.5.
+                                             */
+                                            Map.of(
+                                                    "filter", Map.of("range", Map.of("disponibilita", Map.of("gt", 0))),
+                                                    "weight", 1.5
+                                            ),
+
+                                            /*
+                                             * 2. Boost per ACQUISTI:
+                                             * Applica un incremento logaritmico (log1p) basato sulle vendite.
+                                             * Si usa il logaritmo per evitare che un numero altissimo
+                                             * di acquisti sovrasti completamente la rilevanza testuale.
+                                             */
+                                            Map.of(
+                                                    "field_value_factor", Map.of("field", "acquisti", "modifier", "log1p", "factor", 0.1, "missing", 0)
+                                            ),
+
+                                            /*
+                                             * 3. Boost per VISUALIZZAZIONI:
+                                             * Applica un incremento logaritmico basato sulla popolarità
+                                             * visiva del prodotto nel catalogo.
+                                             */
+                                            Map.of(
+                                                    "field_value_factor", Map.of("field", "visualizzazioni", "modifier", "log1p", "factor", 0.05, "missing", 0)
+                                            ),
+
+                                            /*
+                                             * 4. Boost per VOTI:
+                                             * Premia i prodotti con recensioni alte applicando un
+                                             * fattore di crescita dolce (logaritmico).
+                                             */
+                                            Map.of(
+                                                    "field_value_factor", Map.of("field", "voti", "modifier", "log1p", "factor", 0.1, "missing", 0)
+                                            )
+                                    ),
+                                    /*
+                                     * score_mode: moltiplica tra loro i risultati delle singole functions.
+                                     * boost_mode: moltiplica il totale delle functions per il punteggio base della query testuale.
+                                     */
+                                    "score_mode", "multiply",
+                                    "boost_mode", "multiply"
+                            )
+                    )
+            );
+
+            String jsonBody = objectMapper.writeValueAsString(requestBody);
+            String url = scheme + "://" + host + ":" + port + "/" + indexName + "/_search";
+
+            /*
+             * Invio della richiesta POST a OpenSearch.
+             */
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
+                    .build();
+
+            HttpResponse<String> response = httpClient.send(
+                    request,
+                    HttpResponse.BodyHandlers.ofString()
+            );
+
+            if (response.statusCode() >= 400) {
+                throw new RuntimeException("Errore OpenSearch HTTP " + response.statusCode() + ": " + response.body());
+            }
+
+            /*
+             * Parsing della risposta JSON restituita da OpenSearch.
+             * I risultati ordinati dal nuovo algoritmo di ranking si trovano in hits.hits.
+             */
+            JsonNode root = objectMapper.readTree(response.body());
+            JsonNode hits = root.path("hits").path("hits");
+
+            List<Map<String, Object>> results = new ArrayList<>();
+
+            /*
+             * Per ogni risultato:
+             * - si estrae il contenuto originale da _source;
+             * - si integra l'ID del documento;
+             * - si include lo _score ricalcolato dall'algoritmo di ranking.
+             */
+            for (JsonNode hit : hits) {
+                Map<String, Object> source = objectMapper.convertValue(
+                        hit.path("_source"),
+                        new TypeReference<LinkedHashMap<String, Object>>() {}
+                );
+
+                source.put("_id", hit.path("_id").asText());
+                source.put("_score", hit.path("_score").asDouble());
+
+                results.add(source);
+            }
+
+            return results;
+
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Ricerca interrotta durante la chiamata a OpenSearch", e);
+        } catch (IOException e) {
+            throw new RuntimeException("Errore durante la ricerca su OpenSearch", e);
+        }
+    }
+
+    /*
      * Metodo per autocomplete.
      *
      * Issue 06:
@@ -498,4 +664,5 @@ public class SearchService {
             }
         }
     }
+
 }
