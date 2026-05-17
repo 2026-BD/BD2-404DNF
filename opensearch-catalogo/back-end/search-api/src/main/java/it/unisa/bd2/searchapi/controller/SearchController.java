@@ -105,6 +105,26 @@ public class SearchController {
     }
 
     /*
+     * Endpoint per la ricerca con ranking avanzato.
+     *
+     * Issue 05:
+     * Implementazione dell'algoritmo di ranking basato su disponibilità,
+     * acquisti, visualizzazioni e voti.
+     *
+     * MAC:
+     * curl -i "http://localhost:8080/api/search/ranked?q=adattatore&size=10"
+     * WINDOWS:
+     * curl.exe -i "http://localhost:8080/api/search/ranked?q=adattatore&size=10"
+     */
+    @GetMapping("/api/search/ranked")
+    public List<Map<String, Object>> rankedSearch(
+            @RequestParam("q") @NotBlank String query,
+            @RequestParam(defaultValue = "10") @Min(1) @Max(50) int size
+    ) {
+        return searchService.rankedSearch(query, size);
+    }
+
+    /*
      * Endpoint per query suggestion avanzata.
      *
      * Issue 06:
@@ -127,4 +147,6 @@ public class SearchController {
     ) {
         return searchService.querySuggest(query, size);
     }
+
+
 }
