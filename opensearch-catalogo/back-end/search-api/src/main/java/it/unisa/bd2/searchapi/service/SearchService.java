@@ -665,4 +665,163 @@ public class SearchService {
         }
     }
 
+    /*
+     * Metodo per la ricerca con filtri dinamici (Faceted Search).
+     *
+     * Issue 07:
+     * Utilizza le aggregazioni di OpenSearch (aggs) per calcolare la distribuzione
+     * di brand, categorie e fasce di prezzo in base ai risultati della query.
+     */
+    public Map<String, Object> facetedSearch(String query, int size, String brand, String categoria, Double minPrice, Double maxPrice) {
+        if (query == null || query.isBlank()) {
+            return Map.of("risultati", List.of(), "filtri", Map.of());
+        }
+
+        try {
+            // Definizione della query testuale base
+            Map<String, Object> testualeQuery = Map.of(
+                    "should", List.of(
+                            Map.of("term", Map.of("ean", Map.of("value", query, "boost", 10))),
+                            Map.of("term", Map.of("codice_modello", Map.of("value", query, "boost", 8))),
+                            Map.of("multi_match", Map.of(
+                                    "query", query,
+                                    "fields", List.of("titolo_interno^5", "descrizione_completa^2", "tag^2"),
+                                    "fuzziness", "AUTO",
+                                    "operator", "or"
+                            ))
+                    ),
+                    "minimum_should_match", 1
+            );
+
+            // Preparazione filtri (se l'utente ha selezionato un brand, categoria o prezzo)
+            List<Map<String, Object>> filtriAttivi = new ArrayList<>();
+
+            if (brand != null && !brand.isBlank()) {
+                filtriAttivi.add(Map.of("term", Map.of("brand", brand)));
+            }
+            if (categoria != null && !categoria.isBlank()) {
+                filtriAttivi.add(Map.of("term", Map.of("categoria", categoria)));
+            }
+            if (minPrice != null || maxPrice != null) {
+                Map<String, Object> priceRange = new LinkedHashMap<>();
+                if (minPrice != null) priceRange.put("gte", minPrice);
+                if (maxPrice != null) priceRange.put("lte", maxPrice);
+                filtriAttivi.add(Map.of("range", Map.of("prezzo", priceRange)));
+            }
+
+            // Combinazione testo e filtri in una bool query principale
+            Map<String, Object> boolQuery = new LinkedHashMap<>();
+            boolQuery.put("must", Map.of("bool", testualeQuery));
+            if (!filtriAttivi.isEmpty()) {
+                boolQuery.put("filter", filtriAttivi);
+            }
+
+            // Issue 07 - Definizione delle aggregazioni (Faceted Search)
+            Map<String, Object> aggregations = Map.of(
+                    // Conta i prodotti per ogni brand e categorie
+                    "filtro_brand", Map.of("terms", Map.of("field", "brand", "size", 10)),
+                    "filtro_categoria", Map.of("terms", Map.of("field", "categoria", "size", 10)),
+                    // Crea fasce di prezzo prefissate
+                    "filtro_prezzo", Map.of(
+                            "range", Map.of(
+                                    "field", "prezzo",
+                                    "ranges", List.of(
+                                            Map.of("to", 10.0),                  // Fino a 10€
+                                            Map.of("from", 10.0, "to", 30.0),    // Da 10 a 30€
+                                            Map.of("from", 30.0, "to", 100.0),   // Da 30 a 100€
+                                            Map.of("from", 100.0)                // Oltre i 100€
+                                    )
+                            )
+                    )
+            );
+
+            Map<String, Object> requestBody = Map.of(
+                    "size", size,
+                    "query", Map.of("bool", boolQuery),
+                    "aggs", aggregations
+            );
+
+            String jsonBody = objectMapper.writeValueAsString(requestBody);
+            String url = scheme + "://" + host + ":" + port + "/" + indexName + "/_search";
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
+                    .build();
+
+            HttpResponse<String> response = httpClient.send(
+                    request, HttpResponse.BodyHandlers.ofString()
+            );
+
+            if (response.statusCode() >= 400) {
+                throw new RuntimeException("Errore OpenSearch HTTP " + response.statusCode() + ": " + response.body());
+            }
+
+            // Estrazione sia di HITS che di AGGS)
+            JsonNode root = objectMapper.readTree(response.body());
+            JsonNode hits = root.path("hits").path("hits");
+            JsonNode aggs = root.path("aggregations");
+
+            // Estrazione risultati prodotti
+            List<Map<String, Object>> risultati = new ArrayList<>();
+            for (JsonNode hit : hits) {
+                Map<String, Object> source = objectMapper.convertValue(
+                        hit.path("_source"), new TypeReference<LinkedHashMap<String, Object>>() {}
+                );
+                source.put("_id", hit.path("_id").asText());
+                risultati.add(source);
+            }
+
+            // Estrazione aggregazioni (filtri da mostrare)
+            Map<String, Object> filtri = new LinkedHashMap<>();
+            filtri.put("brand", extractBuckets(aggs.path("filtro_brand").path("buckets")));
+            filtri.put("categorie", extractBuckets(aggs.path("filtro_categoria").path("buckets")));
+            filtri.put("prezzi", extractRangeBuckets(aggs.path("filtro_prezzo").path("buckets")));
+
+            // Costruzione della risposta finale che contiene tutto
+            Map<String, Object> rispostaFinale = new LinkedHashMap<>();
+            rispostaFinale.put("risultati", risultati);
+            rispostaFinale.put("filtri", filtri);
+
+            return rispostaFinale;
+
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Faceted Search interrotta", e);
+        } catch (IOException e) {
+            throw new RuntimeException("Errore durante la Faceted Search", e);
+        }
+    }
+
+    /*
+     * Funzioni di supporto per leggere i filtri restituiti da OpenSearch.
+     * Prendono i dati grezzi e li trasformano in una lista semplice:
+     * Nome del filtro -> Numero di prodotti trovati (es. "Vimar" -> 15).
+     */
+
+    // Estrae i filtri testuali, come Brand e Categoria
+    private Map<String, Integer> extractBuckets(JsonNode bucketsNode) {
+        Map<String, Integer> map = new LinkedHashMap<>();
+        if (!bucketsNode.isMissingNode() && bucketsNode.isArray()) {
+            for (JsonNode bucket : bucketsNode) {
+                map.put(bucket.path("key").asText(), bucket.path("doc_count").asInt());
+            }
+        }
+        return map;
+    }
+
+    // Estrae i filtri a intervalli, usati specificamente per le fasce di Prezzo
+    private Map<String, Integer> extractRangeBuckets(JsonNode bucketsNode) {
+        Map<String, Integer> map = new LinkedHashMap<>();
+        if (!bucketsNode.isMissingNode() && bucketsNode.isArray()) {
+            for (JsonNode bucket : bucketsNode) {
+                // Recupera il nome della fascia di prezzo creata da OpenSearch, es: "10.0-30.0"
+                String key = bucket.path("key").asText();
+                map.put(key, bucket.path("doc_count").asInt());
+            }
+        }
+        return map;
+    }
+
 }
