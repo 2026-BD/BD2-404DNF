@@ -79,6 +79,25 @@ public class SearchController {
         return searchService.search(query, size);
     }
 
+    /*
+     * Endpoint per la ricerca con ranking avanzato.
+     *
+     * Issue 05:
+     * Implementazione dell'algoritmo di ranking basato su disponibilità,
+     * acquisti, visualizzazioni e voti.
+     *
+     * MAC:
+     * curl -i "http://localhost:8080/api/search/ranked?q=adattatore&size=10"
+     * WINDOWS:
+     * curl.exe -i "http://localhost:8080/api/search/ranked?q=adattatore&size=10"
+     */
+    @GetMapping("/api/search/ranked")
+    public List<Map<String, Object>> rankedSearch(
+            @RequestParam("q") @NotBlank String query,
+            @RequestParam(defaultValue = "10") @Min(1) @Max(50) int size
+    ) {
+        return searchService.rankedSearch(query, size);
+    }
 
     /*
      * Endpoint per autocomplete.
@@ -105,26 +124,6 @@ public class SearchController {
     }
 
     /*
-     * Endpoint per la ricerca con ranking avanzato.
-     *
-     * Issue 05:
-     * Implementazione dell'algoritmo di ranking basato su disponibilità,
-     * acquisti, visualizzazioni e voti.
-     *
-     * MAC:
-     * curl -i "http://localhost:8080/api/search/ranked?q=adattatore&size=10"
-     * WINDOWS:
-     * curl.exe -i "http://localhost:8080/api/search/ranked?q=adattatore&size=10"
-     */
-    @GetMapping("/api/search/ranked")
-    public List<Map<String, Object>> rankedSearch(
-            @RequestParam("q") @NotBlank String query,
-            @RequestParam(defaultValue = "10") @Min(1) @Max(50) int size
-    ) {
-        return searchService.rankedSearch(query, size);
-    }
-
-    /*
      * Endpoint per query suggestion avanzata.
      *
      * Issue 06:
@@ -148,5 +147,29 @@ public class SearchController {
         return searchService.querySuggest(query, size);
     }
 
+    /*
+     * Endpoint per la ricerca con filtri dinamici (Faceted Search).
+     *
+     * Issue 07:
+     * Restituisce i prodotti cercati E i filtri calcolati dinamicamente
+     * (brand, categoria, fasce di prezzo). Permette di filtrare i risultati.
+     *
+     * MAC:
+     * curl -i "http://localhost:8080/api/search/faceted?q=adattatore&brand=VIM&maxPrice=10"
+     *
+     * WINDOWS:
+     * curl.exe -i "http://localhost:8080/api/search/faceted?q=adattatore&brand=VIM&maxPrice=20"
+     */
+    @GetMapping("/api/search/faceted")
+    public Map<String, Object> facetedSearch(
+            @RequestParam("q") @NotBlank String query,
+            @RequestParam(defaultValue = "10") @Min(1) @Max(50) int size,
+            @RequestParam(required = false) String brand,
+            @RequestParam(required = false) String categoria,
+            @RequestParam(required = false) Double minPrice,
+            @RequestParam(required = false) Double maxPrice
+    ) {
+        return searchService.facetedSearch(query, size, brand, categoria, minPrice, maxPrice);
+    }
 
 }
