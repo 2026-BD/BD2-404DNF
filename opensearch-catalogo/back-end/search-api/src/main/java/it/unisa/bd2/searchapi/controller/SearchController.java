@@ -1,10 +1,13 @@
 package it.unisa.bd2.searchapi.controller;
 
+import it.unisa.bd2.searchapi.dto.ProductDTO;
+import it.unisa.bd2.searchapi.dto.SearchResponseDTO;
 import it.unisa.bd2.searchapi.service.SearchService;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
 import tools.jackson.databind.JsonNode;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -170,6 +173,130 @@ public class SearchController {
             @RequestParam(required = false) Double maxPrice
     ) {
         return searchService.facetedSearch(query, size, brand, categoria, minPrice, maxPrice);
+    }
+
+    /*
+     * Endpoint REST strutturato per la ricerca dei prodotti.
+     *
+     * Issue 08:
+     * questo endpoint è pensato per collegare il frontend al backend.
+     * A differenza dell'endpoint /api/search, qui la risposta non viene
+     * restituita come semplice lista di Map, ma tramite un DTO dedicato.
+     *
+     * Il DTO permette di separare la struttura interna dei documenti
+     * presenti in OpenSearch dalla struttura della risposta esposta
+     * all'interfaccia utente.
+     *
+     * Parametri:
+     * - q: testo cercato dall'utente.
+     * - page: numero della pagina richiesta. Parte da 0.
+     * - size: numero massimo di risultati per pagina.
+     * - sort: eventuale ordinamento, ad esempio price_asc o price_desc.
+     * - brand: filtro opzionale sul brand.
+     * - categoria: filtro opzionale sulla categoria.
+     * - minPrice: prezzo minimo opzionale.
+     * - maxPrice: prezzo massimo opzionale.
+     *
+     * Esempio:
+     * GET http://localhost:8080/api/products/search?q=adattatore&page=0&size=10
+     *
+     * Esempio con filtri:
+     * GET http://localhost:8080/api/products/search?q=adattatore&brand=VIM&maxPrice=20
+     */
+    @GetMapping("/api/products/search")
+    public SearchResponseDTO searchProducts(
+            @RequestParam("q") @NotBlank String query,
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "10") @Min(1) @Max(50) int size,
+            @RequestParam(required = false) String sort,
+            @RequestParam(required = false) String brand,
+            @RequestParam(required = false) String categoria,
+            @RequestParam(required = false) Double minPrice,
+            @RequestParam(required = false) Double maxPrice
+    ) {
+        return searchService.searchProducts(
+                query,
+                page,
+                size,
+                sort,
+                brand,
+                categoria,
+                minPrice,
+                maxPrice
+        );
+    }
+
+    /*
+     * Endpoint per recuperare il dettaglio di un prodotto tramite codice EAN.
+     *
+     * Issue 08:
+     * permette al frontend di recuperare un prodotto specifico usando
+     * il suo codice EAN, cioè un identificativo commerciale del prodotto.
+     *
+     * Questo endpoint è utile quando il frontend dispone già dell'EAN
+     * oppure quando si vuole cercare direttamente un prodotto tramite codice.
+     *
+     * Nota:
+     * questo endpoint viene dichiarato prima di /api/products/{id}
+     * per evitare ambiguità con il path generico basato su id.
+     *
+     * Esempio:
+     * GET http://localhost:8080/api/products/ean/8001234567890
+     */
+    @GetMapping("/api/products/ean/{ean}")
+    public ProductDTO getProductByEan(@PathVariable String ean) {
+        return searchService.getProductByEan(ean);
+    }
+
+    /*
+     * Endpoint per recuperare il dettaglio di un prodotto tramite ID.
+     *
+     * Issue 08:
+     * permette al frontend di aprire la pagina di dettaglio di un prodotto
+     * dopo che l'utente lo ha selezionato dalla lista dei risultati.
+     *
+     * L'id può corrispondere all'identificativo del documento salvato
+     * dentro OpenSearch.
+     *
+     * Esempio:
+     * GET http://localhost:8080/api/products/123
+     */
+    @GetMapping("/api/products/{id}")
+    public ProductDTO getProductById(@PathVariable String id) {
+        return searchService.getProductById(id);
+    }
+
+    /*
+     * Endpoint per restituire i risultati della ricerca in formato NDJSON.
+     *
+     * Issue 08:
+     * NDJSON significa Newline Delimited JSON.
+     * In questo formato ogni riga contiene un singolo oggetto JSON.
+     *
+     * A differenza di un normale array JSON:
+     *
+     * [
+     *   {"id": "1", "nome": "Prodotto A"},
+     *   {"id": "2", "nome": "Prodotto B"}
+     * ]
+     *
+     * il formato NDJSON viene restituito così:
+     *
+     * {"id": "1", "nome": "Prodotto A"}
+     * {"id": "2", "nome": "Prodotto B"}
+     *
+     * Questo formato è utile quando si vogliono esportare o processare
+     * i risultati riga per riga.
+     *
+     * Esempio:
+     * GET http://localhost:8080/api/products/search/ndjson?q=adattatore&size=10
+     */
+    @GetMapping(value = "/api/products/search/ndjson", produces = "application/x-ndjson")
+    public String searchProductsNdjson(
+            @RequestParam("q") @NotBlank String query,
+            @RequestParam(defaultValue = "10") @Min(1) @Max(100) int size
+    ) {
+        return searchService.searchProductsAsNdjson(query, size);
     }
 
 }
