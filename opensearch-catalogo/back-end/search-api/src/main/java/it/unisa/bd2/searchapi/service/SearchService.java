@@ -1,5 +1,8 @@
 package it.unisa.bd2.searchapi.service;
 
+import it.unisa.bd2.searchapi.dto.ProductDTO;
+import it.unisa.bd2.searchapi.dto.SearchResponseDTO;
+import it.unisa.bd2.searchapi.exception.ProductNotFoundException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import tools.jackson.core.type.TypeReference;
@@ -142,27 +145,11 @@ public class SearchService {
         }
 
         try {
-            /*
-             * Corpo della query inviata a OpenSearch.
-             *
-             * La bool query contiene più condizioni in should:
-             * - term su ean: ricerca esatta del codice EAN;
-             * - term su codice_modello: ricerca esatta del codice modello;
-             * - multi_match: ricerca full-text sui campi testuali.
-             *
-             * minimum_should_match = 1 significa che almeno una delle condizioni
-             * deve essere soddisfatta affinché un prodotto venga restituito.
-             */
             Map<String, Object> requestBody = Map.of(
                     "size", size,
                     "query", Map.of(
                             "bool", Map.of(
                                     "should", List.of(
-                                            /*
-                                             * Ricerca esatta per EAN.
-                                             * Ha boost alto perché se l'utente cerca un EAN,
-                                             * il prodotto corrispondente deve comparire in alto.
-                                             */
                                             Map.of(
                                                     "term", Map.of(
                                                             "ean", Map.of(
@@ -171,11 +158,6 @@ public class SearchService {
                                                             )
                                                     )
                                             ),
-
-                                            /*
-                                             * Ricerca esatta per codice modello.
-                                             * Utile quando l'utente cerca direttamente il codice prodotto.
-                                             */
                                             Map.of(
                                                     "term", Map.of(
                                                             "codice_modello", Map.of(
@@ -184,22 +166,6 @@ public class SearchService {
                                                             )
                                                     )
                                             ),
-
-                                            /*
-                                             * Ricerca full-text su più campi del catalogo.
-                                             *
-                                             * I campi più importanti hanno un peso maggiore:
-                                             * - titolo_interno^5: campo più rilevante;
-                                             * - titolo_seo^4;
-                                             * - descrizione_seo^3;
-                                             * - descrizione_completa^2;
-                                             * - tag^2;
-                                             * - brand.text^2;
-                                             * - categoria.text.
-                                             *
-                                             * fuzziness AUTO permette di recuperare risultati
-                                             * anche con piccoli errori di battitura.
-                                             */
                                             Map.of(
                                                     "multi_match", Map.of(
                                                             "query", query,
@@ -223,46 +189,11 @@ public class SearchService {
                     )
             );
 
-            String jsonBody = objectMapper.writeValueAsString(requestBody);
-
-            String url = scheme + "://" + host + ":" + port + "/" + indexName + "/_search";
-
-            /*
-             * Invio della richiesta POST a:
-             * /catalogo_prodotti/_search
-             */
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
-                    .build();
-
-            HttpResponse<String> response = httpClient.send(
-                    request,
-                    HttpResponse.BodyHandlers.ofString()
-            );
-
-            if (response.statusCode() >= 400) {
-                throw new RuntimeException(
-                        "Errore OpenSearch HTTP " + response.statusCode() + ": " + response.body()
-                );
-            }
-
-            /*
-             * Parsing della risposta OpenSearch.
-             * I risultati si trovano in hits.hits.
-             */
-            JsonNode root = objectMapper.readTree(response.body());
+            JsonNode root = executeSearchRequest(requestBody);
             JsonNode hits = root.path("hits").path("hits");
 
             List<Map<String, Object>> results = new ArrayList<>();
 
-            /*
-             * Per ogni risultato:
-             * - si prende il contenuto originale del prodotto da _source;
-             * - si aggiunge _id;
-             * - si aggiunge _score, cioè il punteggio di rilevanza calcolato da OpenSearch.
-             */
             for (JsonNode hit : hits) {
                 Map<String, Object> source = objectMapper.convertValue(
                         hit.path("_source"),
@@ -300,14 +231,6 @@ public class SearchService {
         }
 
         try {
-            /*
-             * Corpo della query testuale di base (Logica Issue 04).
-             *
-             * Contiene le regole per la ricerca dei prodotti:
-             * - term su ean e codice_modello: ricerca esatta con boost alti.
-             * - multi_match: ricerca full-text sui campi descrittivi con
-             * tolleranza agli errori e pesatura (es. titolo_interno^5).
-             */
             Map<String, Object> boolQuery = Map.of(
                     "should", List.of(
                             Map.of("term", Map.of("ean", Map.of("value", query, "boost", 10))),
@@ -331,104 +254,52 @@ public class SearchService {
                     "minimum_should_match", 1
             );
 
-            /*
-             * Nuova struttura della richiesta a OpenSearch per il Ranking.
-             *
-             * Issue 05:
-             * La boolQuery viene racchiusa all'interno di una function_score.
-             * Questo permette di alterare il punteggio base (_score) testuale
-             * applicando funzioni matematiche basate su campi numerici specifici.
-             */
             Map<String, Object> requestBody = Map.of(
                     "size", size,
                     "query", Map.of(
                             "function_score", Map.of(
                                     "query", Map.of("bool", boolQuery),
                                     "functions", List.of(
-                                            /*
-                                             * 1. Boost per DISPONIBILITÀ:
-                                             * Se il prodotto è in magazzino (disponibilita > 0),
-                                             * il punteggio complessivo viene moltiplicato per 1.5.
-                                             */
                                             Map.of(
                                                     "filter", Map.of("range", Map.of("disponibilita", Map.of("gt", 0))),
                                                     "weight", 1.5
                                             ),
-
-                                            /*
-                                             * 2. Boost per ACQUISTI:
-                                             * Applica un incremento logaritmico (log1p) basato sulle vendite.
-                                             * Si usa il logaritmo per evitare che un numero altissimo
-                                             * di acquisti sovrasti completamente la rilevanza testuale.
-                                             */
                                             Map.of(
-                                                    "field_value_factor", Map.of("field", "acquisti", "modifier", "log1p", "factor", 0.1, "missing", 0)
+                                                    "field_value_factor", Map.of(
+                                                            "field", "acquisti",
+                                                            "modifier", "log1p",
+                                                            "factor", 0.1,
+                                                            "missing", 0
+                                                    )
                                             ),
-
-                                            /*
-                                             * 3. Boost per VISUALIZZAZIONI:
-                                             * Applica un incremento logaritmico basato sulla popolarità
-                                             * visiva del prodotto nel catalogo.
-                                             */
                                             Map.of(
-                                                    "field_value_factor", Map.of("field", "visualizzazioni", "modifier", "log1p", "factor", 0.05, "missing", 0)
+                                                    "field_value_factor", Map.of(
+                                                            "field", "visualizzazioni",
+                                                            "modifier", "log1p",
+                                                            "factor", 0.05,
+                                                            "missing", 0
+                                                    )
                                             ),
-
-                                            /*
-                                             * 4. Boost per VOTI:
-                                             * Premia i prodotti con recensioni alte applicando un
-                                             * fattore di crescita dolce (logaritmico).
-                                             */
                                             Map.of(
-                                                    "field_value_factor", Map.of("field", "voti", "modifier", "log1p", "factor", 0.1, "missing", 0)
+                                                    "field_value_factor", Map.of(
+                                                            "field", "voti",
+                                                            "modifier", "log1p",
+                                                            "factor", 0.1,
+                                                            "missing", 0
+                                                    )
                                             )
                                     ),
-                                    /*
-                                     * score_mode: moltiplica tra loro i risultati delle singole functions.
-                                     * boost_mode: moltiplica il totale delle functions per il punteggio base della query testuale.
-                                     */
                                     "score_mode", "multiply",
                                     "boost_mode", "multiply"
                             )
                     )
             );
 
-            String jsonBody = objectMapper.writeValueAsString(requestBody);
-            String url = scheme + "://" + host + ":" + port + "/" + indexName + "/_search";
-
-            /*
-             * Invio della richiesta POST a OpenSearch.
-             */
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
-                    .build();
-
-            HttpResponse<String> response = httpClient.send(
-                    request,
-                    HttpResponse.BodyHandlers.ofString()
-            );
-
-            if (response.statusCode() >= 400) {
-                throw new RuntimeException("Errore OpenSearch HTTP " + response.statusCode() + ": " + response.body());
-            }
-
-            /*
-             * Parsing della risposta JSON restituita da OpenSearch.
-             * I risultati ordinati dal nuovo algoritmo di ranking si trovano in hits.hits.
-             */
-            JsonNode root = objectMapper.readTree(response.body());
+            JsonNode root = executeSearchRequest(requestBody);
             JsonNode hits = root.path("hits").path("hits");
 
             List<Map<String, Object>> results = new ArrayList<>();
 
-            /*
-             * Per ogni risultato:
-             * - si estrae il contenuto originale da _source;
-             * - si integra l'ID del documento;
-             * - si include lo _score ricalcolato dall'algoritmo di ranking.
-             */
             for (JsonNode hit : hits) {
                 Map<String, Object> source = objectMapper.convertValue(
                         hit.path("_source"),
@@ -456,8 +327,6 @@ public class SearchService {
      *
      * Issue 06:
      * Usa il completion suggester di OpenSearch sul campo "suggest".
-     *
-     *
      * Questo metodo è pensato per completare prefissi digitati dall'utente.
      *
      * Esempio:
@@ -483,28 +352,7 @@ public class SearchService {
                     )
             );
 
-            String jsonBody = objectMapper.writeValueAsString(requestBody);
-
-            String url = scheme + "://" + host + ":" + port + "/" + indexName + "/_search";
-
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
-                    .build();
-
-            HttpResponse<String> response = httpClient.send(
-                    request,
-                    HttpResponse.BodyHandlers.ofString()
-            );
-
-            if (response.statusCode() >= 400) {
-                throw new RuntimeException(
-                        "Errore OpenSearch HTTP " + response.statusCode() + ": " + response.body()
-                );
-            }
-
-            JsonNode root = objectMapper.readTree(response.body());
+            JsonNode root = executeSearchRequest(requestBody);
 
             JsonNode options = root
                     .path("suggest")
@@ -555,13 +403,11 @@ public class SearchService {
         }
     }
 
-
     /*
      * Metodo per query suggestion avanzata.
      *
      * Issue 06:
      * Usa il term suggester di OpenSearch sul campo "query_suggest_text".
-     *
      * Questo campo NON deve usare stemmer, altrimenti i suggerimenti possono
      * diventare poco leggibili, ad esempio "lavatric" invece di "lavatrice".
      *
@@ -598,28 +444,7 @@ public class SearchService {
             requestBody.put("size", 0);
             requestBody.put("suggest", suggestBody);
 
-            String jsonBody = objectMapper.writeValueAsString(requestBody);
-
-            String url = scheme + "://" + host + ":" + port + "/" + indexName + "/_search";
-
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
-                    .build();
-
-            HttpResponse<String> response = httpClient.send(
-                    request,
-                    HttpResponse.BodyHandlers.ofString()
-            );
-
-            if (response.statusCode() >= 400) {
-                throw new RuntimeException(
-                        "Errore OpenSearch HTTP " + response.statusCode() + ": " + response.body()
-                );
-            }
-
-            JsonNode root = objectMapper.readTree(response.body());
+            JsonNode root = executeSearchRequest(requestBody);
 
             List<String> suggestions = new ArrayList<>();
 
@@ -643,8 +468,8 @@ public class SearchService {
         }
     }
 
-
-    /* Issue 06:
+    /*
+     * Issue 06:
      * Estrae i suggerimenti restituiti dal term suggester.
      */
     private void collectSuggestions(JsonNode suggestionNodes, List<String> suggestions, int maxSize) {
@@ -672,13 +497,19 @@ public class SearchService {
      * Utilizza le aggregazioni di OpenSearch (aggs) per calcolare la distribuzione
      * di brand, categorie e fasce di prezzo in base ai risultati della query.
      */
-    public Map<String, Object> facetedSearch(String query, int size, String brand, String categoria, Double minPrice, Double maxPrice) {
+    public Map<String, Object> facetedSearch(
+            String query,
+            int size,
+            String brand,
+            String categoria,
+            Double minPrice,
+            Double maxPrice
+    ) {
         if (query == null || query.isBlank()) {
             return Map.of("risultati", List.of(), "filtri", Map.of());
         }
 
         try {
-            // Definizione della query testuale base
             Map<String, Object> testualeQuery = Map.of(
                     "should", List.of(
                             Map.of("term", Map.of("ean", Map.of("value", query, "boost", 10))),
@@ -693,43 +524,48 @@ public class SearchService {
                     "minimum_should_match", 1
             );
 
-            // Preparazione filtri (se l'utente ha selezionato un brand, categoria o prezzo)
             List<Map<String, Object>> filtriAttivi = new ArrayList<>();
 
             if (brand != null && !brand.isBlank()) {
                 filtriAttivi.add(Map.of("term", Map.of("brand", brand)));
             }
+
             if (categoria != null && !categoria.isBlank()) {
                 filtriAttivi.add(Map.of("term", Map.of("categoria", categoria)));
             }
+
             if (minPrice != null || maxPrice != null) {
                 Map<String, Object> priceRange = new LinkedHashMap<>();
-                if (minPrice != null) priceRange.put("gte", minPrice);
-                if (maxPrice != null) priceRange.put("lte", maxPrice);
+
+                if (minPrice != null) {
+                    priceRange.put("gte", minPrice);
+                }
+
+                if (maxPrice != null) {
+                    priceRange.put("lte", maxPrice);
+                }
+
                 filtriAttivi.add(Map.of("range", Map.of("prezzo", priceRange)));
             }
 
-            // Combinazione testo e filtri in una bool query principale
             Map<String, Object> boolQuery = new LinkedHashMap<>();
             boolQuery.put("must", Map.of("bool", testualeQuery));
+
             if (!filtriAttivi.isEmpty()) {
                 boolQuery.put("filter", filtriAttivi);
             }
 
-            // Issue 07 - Definizione delle aggregazioni (Faceted Search)
             Map<String, Object> aggregations = Map.of(
-                    // Conta i prodotti per ogni brand e categorie
                     "filtro_brand", Map.of("terms", Map.of("field", "brand", "size", 10)),
                     "filtro_categoria", Map.of("terms", Map.of("field", "categoria", "size", 10)),
-                    // Crea fasce di prezzo prefissate
                     "filtro_prezzo", Map.of(
                             "range", Map.of(
                                     "field", "prezzo",
                                     "ranges", List.of(
-                                            Map.of("to", 10.0),                  // Fino a 10€
-                                            Map.of("from", 10.0, "to", 30.0),    // Da 10 a 30€
-                                            Map.of("from", 30.0, "to", 100.0),   // Da 30 a 100€
-                                            Map.of("from", 100.0)                // Oltre i 100€
+                                            Map.of("to", 10.0),
+                                            Map.of("from", 10.0, "to", 30.0),
+                                            Map.of("from", 30.0, "to", 100.0),
+                                            Map.of("from", 100.0)
                                     )
                             )
                     )
@@ -741,45 +577,27 @@ public class SearchService {
                     "aggs", aggregations
             );
 
-            String jsonBody = objectMapper.writeValueAsString(requestBody);
-            String url = scheme + "://" + host + ":" + port + "/" + indexName + "/_search";
-
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
-                    .build();
-
-            HttpResponse<String> response = httpClient.send(
-                    request, HttpResponse.BodyHandlers.ofString()
-            );
-
-            if (response.statusCode() >= 400) {
-                throw new RuntimeException("Errore OpenSearch HTTP " + response.statusCode() + ": " + response.body());
-            }
-
-            // Estrazione sia di HITS che di AGGS)
-            JsonNode root = objectMapper.readTree(response.body());
+            JsonNode root = executeSearchRequest(requestBody);
             JsonNode hits = root.path("hits").path("hits");
             JsonNode aggs = root.path("aggregations");
 
-            // Estrazione risultati prodotti
             List<Map<String, Object>> risultati = new ArrayList<>();
+
             for (JsonNode hit : hits) {
                 Map<String, Object> source = objectMapper.convertValue(
-                        hit.path("_source"), new TypeReference<LinkedHashMap<String, Object>>() {}
+                        hit.path("_source"),
+                        new TypeReference<LinkedHashMap<String, Object>>() {}
                 );
+
                 source.put("_id", hit.path("_id").asText());
                 risultati.add(source);
             }
 
-            // Estrazione aggregazioni (filtri da mostrare)
             Map<String, Object> filtri = new LinkedHashMap<>();
             filtri.put("brand", extractBuckets(aggs.path("filtro_brand").path("buckets")));
             filtri.put("categorie", extractBuckets(aggs.path("filtro_categoria").path("buckets")));
             filtri.put("prezzi", extractRangeBuckets(aggs.path("filtro_prezzo").path("buckets")));
 
-            // Costruzione della risposta finale che contiene tutto
             Map<String, Object> rispostaFinale = new LinkedHashMap<>();
             rispostaFinale.put("risultati", risultati);
             rispostaFinale.put("filtri", filtri);
@@ -795,33 +613,572 @@ public class SearchService {
     }
 
     /*
+     * Metodo REST strutturato per la ricerca dei prodotti.
+     *
+     * Issue 08:
+     * viene usato dall'endpoint:
+     *
+     * GET /api/products/search
+     *
+     * Rispetto al metodo search() della Issue 04, questo metodo restituisce
+     * una SearchResponseDTO invece di una semplice List<Map<String, Object>>.
+     *
+     * Questo permette al frontend di ricevere una risposta più pulita,
+     * composta da:
+     * - lista dei prodotti convertiti in ProductDTO;
+     * - totale dei risultati trovati;
+     * - numero della pagina corrente;
+     * - dimensione della pagina.
+     *
+     * Supporta anche:
+     * - paginazione;
+     * - ordinamento opzionale;
+     * - filtri opzionali su brand, categoria e prezzo.
+     */
+    public SearchResponseDTO searchProducts(
+            String query,
+            int page,
+            int size,
+            String sort,
+            String brand,
+            String categoria,
+            Double minPrice,
+            Double maxPrice
+    ) {
+        if (query == null || query.isBlank()) {
+            return new SearchResponseDTO(List.of(), 0, page, size);
+        }
+
+        try {
+            Map<String, Object> testualeQuery = buildIssue08TextualQuery(query);
+
+            List<Map<String, Object>> filtriAttivi = buildIssue08Filters(
+                    brand,
+                    categoria,
+                    minPrice,
+                    maxPrice
+            );
+
+            Map<String, Object> boolQuery = new LinkedHashMap<>();
+            boolQuery.put("must", Map.of("bool", testualeQuery));
+
+            if (!filtriAttivi.isEmpty()) {
+                boolQuery.put("filter", filtriAttivi);
+            }
+
+            Map<String, Object> requestBody = new LinkedHashMap<>();
+            requestBody.put("from", page * size);
+            requestBody.put("size", size);
+            requestBody.put("query", Map.of("bool", boolQuery));
+
+            List<Map<String, Object>> sortRules = buildIssue08Sort(sort);
+
+            if (!sortRules.isEmpty()) {
+                requestBody.put("sort", sortRules);
+            }
+
+            JsonNode root = executeSearchRequest(requestBody);
+            JsonNode hits = root.path("hits").path("hits");
+            long totale = extractTotalHits(root);
+
+            List<ProductDTO> prodotti = new ArrayList<>();
+
+            for (JsonNode hit : hits) {
+                Map<String, Object> source = objectMapper.convertValue(
+                        hit.path("_source"),
+                        new TypeReference<LinkedHashMap<String, Object>>() {}
+                );
+
+                source.put("_id", hit.path("_id").asText());
+                prodotti.add(toProductDTO(source));
+            }
+
+            return new SearchResponseDTO(prodotti, totale, page, size);
+
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Ricerca prodotti interrotta durante la chiamata a OpenSearch", e);
+        } catch (IOException e) {
+            throw new RuntimeException("Errore durante la ricerca prodotti su OpenSearch", e);
+        }
+    }
+
+    /*
+     * Metodo per recuperare un prodotto tramite ID del documento OpenSearch.
+     *
+     * Issue 08:
+     * viene usato dall'endpoint:
+     *
+     * GET /api/products/{id}
+     *
+     * Questo metodo è utile quando il frontend mostra una lista di risultati
+     * e poi vuole aprire la pagina di dettaglio di un prodotto specifico.
+     */
+    public ProductDTO getProductById(String id) {
+        if (id == null || id.isBlank()) {
+            throw new IllegalArgumentException("ID prodotto non valido");
+        }
+
+        try {
+            String url = scheme + "://" + host + ":" + port + "/" + indexName + "/_doc/" + id;
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .GET()
+                    .build();
+
+            HttpResponse<String> response = httpClient.send(
+                    request,
+                    HttpResponse.BodyHandlers.ofString()
+            );
+
+            if (response.statusCode() == 404) {
+                throw new ProductNotFoundException("Prodotto non trovato con id: " + id);
+            }
+
+            if (response.statusCode() >= 400) {
+                throw new RuntimeException(
+                        "Errore OpenSearch HTTP " + response.statusCode() + ": " + response.body()
+                );
+            }
+
+            JsonNode root = objectMapper.readTree(response.body());
+
+            if (!root.path("found").asBoolean(false)) {
+                throw new ProductNotFoundException("Prodotto non trovato con id: " + id);
+            }
+
+            Map<String, Object> source = objectMapper.convertValue(
+                    root.path("_source"),
+                    new TypeReference<LinkedHashMap<String, Object>>() {}
+            );
+
+            source.put("_id", root.path("_id").asText());
+
+            return toProductDTO(source);
+
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Recupero prodotto per ID interrotto", e);
+        } catch (IOException e) {
+            throw new RuntimeException("Errore durante il recupero del prodotto per ID", e);
+        }
+    }
+
+    /*
+     * Metodo per recuperare un prodotto tramite codice EAN.
+     *
+     * Issue 08:
+     * viene usato dall'endpoint:
+     *
+     * GET /api/products/ean/{ean}
+     *
+     * L'EAN è un codice commerciale del prodotto.
+     * In questo caso non si usa il recupero diretto tramite _id,
+     * ma una query esatta sul campo "ean".
+     */
+    public ProductDTO getProductByEan(String ean) {
+        if (ean == null || ean.isBlank()) {
+            throw new IllegalArgumentException("EAN prodotto non valido");
+        }
+
+        try {
+            Map<String, Object> requestBody = Map.of(
+                    "size", 1,
+                    "query", Map.of(
+                            "term", Map.of(
+                                    "ean", ean
+                            )
+                    )
+            );
+
+            JsonNode root = executeSearchRequest(requestBody);
+            JsonNode hits = root.path("hits").path("hits");
+
+            if (!hits.isArray() || hits.size() == 0) {
+                throw new ProductNotFoundException("Prodotto non trovato con EAN: " + ean);
+            }
+
+            JsonNode firstHit = hits.get(0);
+
+            Map<String, Object> source = objectMapper.convertValue(
+                    firstHit.path("_source"),
+                    new TypeReference<LinkedHashMap<String, Object>>() {}
+            );
+
+            source.put("_id", firstHit.path("_id").asText());
+
+            return toProductDTO(source);
+
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Recupero prodotto per EAN interrotto", e);
+        } catch (IOException e) {
+            throw new RuntimeException("Errore durante il recupero del prodotto per EAN", e);
+        }
+    }
+
+    /*
+     * Metodo per restituire i risultati della ricerca in formato NDJSON.
+     *
+     * Issue 08:
+     * NDJSON significa Newline Delimited JSON.
+     *
+     * Invece di restituire un array JSON:
+     *
+     * [
+     *   {"id": "1", "nome": "Prodotto A"},
+     *   {"id": "2", "nome": "Prodotto B"}
+     * ]
+     *
+     * restituisce un oggetto JSON per ogni riga:
+     *
+     * {"id": "1", "nome": "Prodotto A"}
+     * {"id": "2", "nome": "Prodotto B"}
+     *
+     * Questo formato è utile per esportazioni, streaming o integrazioni
+     * che leggono una riga alla volta.
+     */
+    public String searchProductsAsNdjson(String query, int size) {
+        try {
+            SearchResponseDTO response = searchProducts(
+                    query,
+                    0,
+                    size,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+            );
+
+            StringBuilder ndjson = new StringBuilder();
+
+            for (ProductDTO product : response.getProdotti()) {
+                String jsonLine = objectMapper.writeValueAsString(product);
+                ndjson.append(jsonLine).append("\n");
+            }
+
+            return ndjson.toString();
+
+        } catch (Exception e) {
+            throw new RuntimeException("Errore durante la generazione del formato NDJSON", e);
+        }
+    }
+
+    /*
+     * Costruisce la query testuale usata dalla Issue 08.
+     *
+     * Questo metodo separa la costruzione della query dal metodo principale,
+     * così il codice resta più leggibile e più semplice da mantenere.
+     */
+    private Map<String, Object> buildIssue08TextualQuery(String query) {
+        return Map.of(
+                "should", List.of(
+                        Map.of(
+                                "term", Map.of(
+                                        "ean", Map.of(
+                                                "value", query,
+                                                "boost", 10
+                                        )
+                                )
+                        ),
+                        Map.of(
+                                "term", Map.of(
+                                        "codice_modello", Map.of(
+                                                "value", query,
+                                                "boost", 8
+                                        )
+                                )
+                        ),
+                        Map.of(
+                                "multi_match", Map.of(
+                                        "query", query,
+                                        "fields", List.of(
+                                                "titolo_interno^5",
+                                                "titolo_seo^4",
+                                                "descrizione_seo^3",
+                                                "descrizione_completa^2",
+                                                "tag^2",
+                                                "brand.text^2",
+                                                "categoria.text"
+                                        ),
+                                        "fuzziness", "AUTO",
+                                        "operator", "or",
+                                        "lenient", true
+                                )
+                        )
+                ),
+                "minimum_should_match", 1
+        );
+    }
+
+    /*
+     * Costruisce i filtri opzionali della ricerca prodotti.
+     *
+     * Issue 08:
+     * i filtri permettono al frontend di restringere la ricerca
+     * in base a brand, categoria e fascia di prezzo.
+     */
+    private List<Map<String, Object>> buildIssue08Filters(
+            String brand,
+            String categoria,
+            Double minPrice,
+            Double maxPrice
+    ) {
+        List<Map<String, Object>> filtriAttivi = new ArrayList<>();
+
+        if (brand != null && !brand.isBlank()) {
+            filtriAttivi.add(Map.of("term", Map.of("brand", brand)));
+        }
+
+        if (categoria != null && !categoria.isBlank()) {
+            filtriAttivi.add(Map.of("term", Map.of("categoria", categoria)));
+        }
+
+        if (minPrice != null || maxPrice != null) {
+            Map<String, Object> priceRange = new LinkedHashMap<>();
+
+            if (minPrice != null) {
+                priceRange.put("gte", minPrice);
+            }
+
+            if (maxPrice != null) {
+                priceRange.put("lte", maxPrice);
+            }
+
+            filtriAttivi.add(Map.of("range", Map.of("prezzo", priceRange)));
+        }
+
+        return filtriAttivi;
+    }
+
+    /*
+     * Costruisce l'ordinamento opzionale.
+     *
+     * Issue 08:
+     * se il frontend invia il parametro sort, il backend può ordinare
+     * i risultati in base al valore richiesto.
+     *
+     * Valori supportati:
+     * - price_asc: prezzo crescente;
+     * - price_desc: prezzo decrescente;
+     * - relevance: ordinamento per rilevanza.
+     *
+     * Se sort è null o non riconosciuto, viene mantenuto l'ordinamento
+     * predefinito di OpenSearch basato sullo score.
+     */
+    private List<Map<String, Object>> buildIssue08Sort(String sort) {
+        if (sort == null || sort.isBlank() || sort.equalsIgnoreCase("relevance")) {
+            return List.of();
+        }
+
+        if (sort.equalsIgnoreCase("price_asc")) {
+            return List.of(Map.of("prezzo", Map.of("order", "asc")));
+        }
+
+        if (sort.equalsIgnoreCase("price_desc")) {
+            return List.of(Map.of("prezzo", Map.of("order", "desc")));
+        }
+
+        return List.of();
+    }
+
+    /*
+     * Esegue una richiesta di ricerca verso OpenSearch.
+     *
+     * Questo metodo evita di ripetere ogni volta:
+     * - costruzione dell'URL;
+     * - serializzazione del body in JSON;
+     * - invio della richiesta HTTP;
+     * - controllo degli errori HTTP;
+     * - parsing della risposta JSON.
+     */
+    private JsonNode executeSearchRequest(Map<String, Object> requestBody)
+            throws IOException, InterruptedException {
+
+        String jsonBody = objectMapper.writeValueAsString(requestBody);
+        String url = scheme + "://" + host + ":" + port + "/" + indexName + "/_search";
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(url))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
+                .build();
+
+        HttpResponse<String> response = httpClient.send(
+                request,
+                HttpResponse.BodyHandlers.ofString()
+        );
+
+        if (response.statusCode() >= 400) {
+            throw new RuntimeException(
+                    "Errore OpenSearch HTTP " + response.statusCode() + ": " + response.body()
+            );
+        }
+
+        return objectMapper.readTree(response.body());
+    }
+
+    /*
+     * Estrae il numero totale di risultati dalla risposta di OpenSearch.
+     *
+     * Nelle versioni recenti di OpenSearch il totale si trova in:
+     * hits.total.value
+     *
+     * In alcune risposte più vecchie può invece essere un numero diretto.
+     */
+    private long extractTotalHits(JsonNode root) {
+        JsonNode totalNode = root.path("hits").path("total");
+
+        if (!totalNode.path("value").isMissingNode()) {
+            return totalNode.path("value").asLong();
+        }
+
+        if (totalNode.isNumber()) {
+            return totalNode.asLong();
+        }
+
+        return 0;
+    }
+
+    /*
      * Funzioni di supporto per leggere i filtri restituiti da OpenSearch.
      * Prendono i dati grezzi e li trasformano in una lista semplice:
-     * Nome del filtro -> Numero di prodotti trovati (es. "Vimar" -> 15).
+     * Nome del filtro -> Numero di prodotti trovati.
      */
-
-    // Estrae i filtri testuali, come Brand e Categoria
     private Map<String, Integer> extractBuckets(JsonNode bucketsNode) {
         Map<String, Integer> map = new LinkedHashMap<>();
+
         if (!bucketsNode.isMissingNode() && bucketsNode.isArray()) {
             for (JsonNode bucket : bucketsNode) {
                 map.put(bucket.path("key").asText(), bucket.path("doc_count").asInt());
             }
         }
+
         return map;
     }
 
-    // Estrae i filtri a intervalli, usati specificamente per le fasce di Prezzo
+    /*
+     * Estrae i filtri a intervalli, usati specificamente per le fasce di prezzo.
+     */
     private Map<String, Integer> extractRangeBuckets(JsonNode bucketsNode) {
         Map<String, Integer> map = new LinkedHashMap<>();
+
         if (!bucketsNode.isMissingNode() && bucketsNode.isArray()) {
             for (JsonNode bucket : bucketsNode) {
-                // Recupera il nome della fascia di prezzo creata da OpenSearch, es: "10.0-30.0"
                 String key = bucket.path("key").asText();
                 map.put(key, bucket.path("doc_count").asInt());
             }
         }
+
         return map;
     }
 
+    /*
+     * Converte un documento OpenSearch in ProductDTO.
+     *
+     * Issue 08:
+     * questo metodo realizza la separazione tra:
+     * - struttura interna del documento indicizzato;
+     * - struttura della risposta restituita al frontend.
+     *
+     * In questo modo il controller non espone direttamente Map<String, Object>,
+     * ma un oggetto più chiaro e stabile.
+     */
+    private ProductDTO toProductDTO(Map<String, Object> source) {
+        ProductDTO product = new ProductDTO();
+
+        product.setId(getStringValue(source, "_id", "id"));
+        product.setEan(getStringValue(source, "ean"));
+        product.setNome(getStringValue(source, "titolo_interno", "titolo_seo", "nome", "name"));
+        product.setBrand(getStringValue(source, "brand"));
+        product.setCategoria(getStringValue(source, "categoria"));
+        product.setPrezzo(getDoubleValue(source, "prezzo"));
+        product.setDisponibile(getAvailabilityValue(source));
+
+        return product;
+    }
+
+    /*
+     * Legge un valore testuale da una Map.
+     *
+     * Riceve più chiavi perché uno stesso concetto può avere nomi diversi
+     * nel dataset, ad esempio:
+     * - titolo_interno;
+     * - titolo_seo;
+     * - nome.
+     */
+    private String getStringValue(Map<String, Object> source, String... keys) {
+        for (String key : keys) {
+            Object value = source.get(key);
+
+            if (value != null) {
+                String text = String.valueOf(value);
+
+                if (!text.isBlank()) {
+                    return text;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /*
+     * Legge un valore numerico double da una Map.
+     *
+     * Il metodo gestisce sia valori già numerici,
+     * sia valori salvati come stringhe.
+     */
+    private Double getDoubleValue(Map<String, Object> source, String key) {
+        Object value = source.get(key);
+
+        if (value == null) {
+            return null;
+        }
+
+        if (value instanceof Number number) {
+            return number.doubleValue();
+        }
+
+        try {
+            return Double.parseDouble(String.valueOf(value).replace(",", "."));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /*
+     * Calcola la disponibilità del prodotto.
+     *
+     * Nel dataset potrebbero esserci due casi:
+     * - campo booleano "disponibile";
+     * - campo numerico "disponibilita".
+     *
+     * Se disponibilita > 0, il prodotto viene considerato disponibile.
+     */
+    private Boolean getAvailabilityValue(Map<String, Object> source) {
+        Object disponibile = source.get("disponibile");
+
+        if (disponibile instanceof Boolean booleanValue) {
+            return booleanValue;
+        }
+
+        Object disponibilita = source.get("disponibilita");
+
+        if (disponibilita instanceof Number number) {
+            return number.intValue() > 0;
+        }
+
+        if (disponibilita != null) {
+            try {
+                return Integer.parseInt(String.valueOf(disponibilita)) > 0;
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+
+        return null;
+    }
 }
