@@ -386,30 +386,12 @@ Avviare il progetto backend dall’IDE tramite **Run**.
 
 ---
 
-# 12. Avviare il Front-end
-
-## macOS / Linux
-
-```bash
-cd front-end
-python3 -m http.server 5500
-```
-
-## Windows PowerShell
-
-```powershell
-cd .\front-end
-python -m http.server 5500
-```
-
----
-
-# 13. Aprire il progetto
+# 12.Aprire il progetto
 
 Aprire nel browser:
 
 ```text
-http://localhost:5500
+http://localhost:8080
 ```
 
 ---
@@ -427,6 +409,6 @@ http://localhost:5500
 9. Verifica `_count`
 10. Test ricerca
 11. Avvio backend
-12. Avvio frontend
+12. Apertura nel browser
 
 
