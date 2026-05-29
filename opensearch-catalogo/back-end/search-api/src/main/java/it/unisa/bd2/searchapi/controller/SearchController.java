@@ -196,6 +196,7 @@ public class SearchController {
      * - categoria: filtro opzionale sulla categoria.
      * - minPrice: prezzo minimo opzionale.
      * - maxPrice: prezzo massimo opzionale.
+     *  * - lang: lingua della risposta, ad esempio it o en. Se non indicata, vale it.
      *
      * Esempio:
      * GET http://localhost:8080/api/products/search?q=adattatore&page=0&size=10
@@ -212,7 +213,8 @@ public class SearchController {
             @RequestParam(required = false) String brand,
             @RequestParam(required = false) String categoria,
             @RequestParam(required = false) Double minPrice,
-            @RequestParam(required = false) Double maxPrice
+            @RequestParam(required = false) Double maxPrice,
+            @RequestParam(defaultValue = "it") String lang
     ) {
         return searchService.searchProducts(
                 query,
@@ -222,7 +224,8 @@ public class SearchController {
                 brand,
                 categoria,
                 minPrice,
-                maxPrice
+                maxPrice,
+                lang
         );
     }
 
@@ -244,8 +247,11 @@ public class SearchController {
      * GET http://localhost:8080/api/products/ean/8001234567890
      */
     @GetMapping("/api/products/ean/{ean}")
-    public ProductDTO getProductByEan(@PathVariable String ean) {
-        return searchService.getProductByEan(ean);
+    public ProductDTO getProductByEan(
+            @PathVariable String ean,
+            @RequestParam(defaultValue = "it") String lang
+    ) {
+        return searchService.getProductByEan(ean, lang);
     }
 
     /*
@@ -262,8 +268,11 @@ public class SearchController {
      * GET http://localhost:8080/api/products/123
      */
     @GetMapping("/api/products/{id}")
-    public ProductDTO getProductById(@PathVariable String id) {
-        return searchService.getProductById(id);
+    public ProductDTO getProductById(
+            @PathVariable String id,
+            @RequestParam(defaultValue = "it") String lang
+    ) {
+        return searchService.getProductById(id, lang);
     }
 
     /*

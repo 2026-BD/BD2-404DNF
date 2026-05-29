@@ -55,6 +55,18 @@ public class SearchService {
         this.objectMapper = objectMapper;
     }
 
+    private String normalizeLang(String lang) {
+        if (lang != null && lang.equalsIgnoreCase("en")) {
+            return "en";
+        }
+
+        return "it";
+    }
+
+    private boolean isCatalogQuery(String query) {
+        return query == null || query.isBlank() || query.trim().equals("*");
+    }
+
     /*
      * Metodo usato per verificare che OpenSearch sia raggiungibile.
      *
@@ -137,7 +149,7 @@ public class SearchService {
      * - ricerca full-text su più campi;
      * - pesi diversi per titolo, descrizione, tag, brand e categoria;
      * - tolleranza agli errori tramite fuzziness;
-     * - ricerca esatta su EAN e codice modello.
+     * - ricerca esatta su EAN.
      */
     public List<Map<String, Object>> search(String query, int size) {
         if (query == null || query.isBlank()) {
@@ -505,12 +517,12 @@ public class SearchService {
             Double minPrice,
             Double maxPrice
     ) {
-        if (query == null || query.isBlank()) {
-            return Map.of("risultati", List.of(), "filtri", Map.of());
-        }
+        boolean catalogQuery = isCatalogQuery(query);
 
         try {
-            Map<String, Object> testualeQuery = Map.of(
+            Map<String, Object> testualeQuery = catalogQuery
+                    ? null
+                    : Map.of(
                     "should", List.of(
                             Map.of("term", Map.of("ean", Map.of("value", query, "boost", 10))),
                             Map.of("term", Map.of("codice_modello", Map.of("value", query, "boost", 8))),
@@ -549,7 +561,12 @@ public class SearchService {
             }
 
             Map<String, Object> boolQuery = new LinkedHashMap<>();
-            boolQuery.put("must", Map.of("bool", testualeQuery));
+
+            if (catalogQuery) {
+                boolQuery.put("must", Map.of("match_all", Map.of()));
+            } else {
+                boolQuery.put("must", Map.of("bool", testualeQuery));
+            }
 
             if (!filtriAttivi.isEmpty()) {
                 boolQuery.put("filter", filtriAttivi);
@@ -634,6 +651,7 @@ public class SearchService {
      * - paginazione;
      * - ordinamento opzionale;
      * - filtri opzionali su brand, categoria e prezzo.
+     * - lingua della risposta, tramite il parametro lang.
      */
     public SearchResponseDTO searchProducts(
             String query,
@@ -643,14 +661,16 @@ public class SearchService {
             String brand,
             String categoria,
             Double minPrice,
-            Double maxPrice
+            Double maxPrice,
+            String lang
     ) {
-        if (query == null || query.isBlank()) {
-            return new SearchResponseDTO(List.of(), 0, page, size);
-        }
+        boolean catalogQuery = isCatalogQuery(query);
+        String language = normalizeLang(lang);
 
         try {
-            Map<String, Object> testualeQuery = buildIssue08TextualQuery(query);
+            Map<String, Object> testualeQuery = catalogQuery
+                    ? null
+                    : buildIssue08TextualQuery(query, language);
 
             List<Map<String, Object>> filtriAttivi = buildIssue08Filters(
                     brand,
@@ -660,7 +680,12 @@ public class SearchService {
             );
 
             Map<String, Object> boolQuery = new LinkedHashMap<>();
-            boolQuery.put("must", Map.of("bool", testualeQuery));
+
+            if (catalogQuery) {
+                boolQuery.put("must", Map.of("match_all", Map.of()));
+            } else {
+                boolQuery.put("must", Map.of("bool", testualeQuery));
+            }
 
             if (!filtriAttivi.isEmpty()) {
                 boolQuery.put("filter", filtriAttivi);
@@ -690,7 +715,7 @@ public class SearchService {
                 );
 
                 source.put("_id", hit.path("_id").asText());
-                prodotti.add(toProductDTO(source));
+                prodotti.add(toProductDTO(source, language));
             }
 
             return new SearchResponseDTO(prodotti, totale, page, size);
@@ -714,7 +739,7 @@ public class SearchService {
      * Questo metodo è utile quando il frontend mostra una lista di risultati
      * e poi vuole aprire la pagina di dettaglio di un prodotto specifico.
      */
-    public ProductDTO getProductById(String id) {
+    public ProductDTO getProductById(String id, String lang) {
         if (id == null || id.isBlank()) {
             throw new IllegalArgumentException("ID prodotto non valido");
         }
@@ -755,7 +780,7 @@ public class SearchService {
 
             source.put("_id", root.path("_id").asText());
 
-            return toProductDTO(source);
+            return toProductDTO(source, lang);
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -777,7 +802,7 @@ public class SearchService {
      * In questo caso non si usa il recupero diretto tramite _id,
      * ma una query esatta sul campo "ean".
      */
-    public ProductDTO getProductByEan(String ean) {
+    public ProductDTO getProductByEan(String ean, String lang) {
         if (ean == null || ean.isBlank()) {
             throw new IllegalArgumentException("EAN prodotto non valido");
         }
@@ -808,7 +833,7 @@ public class SearchService {
 
             source.put("_id", firstHit.path("_id").asText());
 
-            return toProductDTO(source);
+            return toProductDTO(source, lang);
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -849,7 +874,8 @@ public class SearchService {
                     null,
                     null,
                     null,
-                    null
+                    null,
+                    "it"
             );
 
             StringBuilder ndjson = new StringBuilder();
@@ -871,8 +897,37 @@ public class SearchService {
      *
      * Questo metodo separa la costruzione della query dal metodo principale,
      * così il codice resta più leggibile e più semplice da mantenere.
+     * La lista dei campi usati nel multi_match cambia in base alla lingua:
+     * - se lang = "en", vengono privilegiati i campi inglesi;
+     * - negli altri casi vengono usati i campi italiani.
      */
-    private Map<String, Object> buildIssue08TextualQuery(String query) {
+    private Map<String, Object> buildIssue08TextualQuery(String query, String lang) {
+        String language = normalizeLang(lang);
+
+        List<String> fields = language.equals("en")
+                ? List.of(
+                "titolo_inglese^5",
+                "title_en^5",
+                "name_en^5",
+                "descrizione_inglese^3",
+                "description_en^3",
+                "titolo_interno^2",
+                "titolo_seo^2",
+                "descrizione_seo^1",
+                "descrizione_completa^1",
+                "tag^2",
+                "brand.text^2",
+                "categoria.text"
+        )
+                : List.of(
+                "titolo_interno^5",
+                "titolo_seo^4",
+                "descrizione_seo^3",
+                "descrizione_completa^2",
+                "tag^2",
+                "brand.text^2",
+                "categoria.text"
+        );
         return Map.of(
                 "should", List.of(
                         Map.of(
@@ -1086,7 +1141,13 @@ public class SearchService {
      * In questo modo il controller non espone direttamente Map<String, Object>,
      * ma un oggetto più chiaro e stabile.
      */
+
     private ProductDTO toProductDTO(Map<String, Object> source) {
+        return toProductDTO(source, "it");
+    }
+
+    private ProductDTO toProductDTO(Map<String, Object> source,  String lang) {
+        String language = normalizeLang(lang);
         ProductDTO product = new ProductDTO();
 
         product.setId(getStringValue(source, "_id", "id"));
@@ -1096,6 +1157,70 @@ public class SearchService {
         product.setCategoria(getStringValue(source, "categoria"));
         product.setPrezzo(getDoubleValue(source, "prezzo"));
         product.setDisponibile(getAvailabilityValue(source));
+        product.setLingua(language);
+
+
+        if (language.equals("en")) {
+            product.setNome(getStringValue(
+                    source,
+                    "titolo_inglese",
+                    "title_en",
+                    "name_en",
+                    "titolo_interno",
+                    "titolo_seo",
+                    "nome",
+                    "name"
+            ));
+
+            product.setDescrizione(getStringValue(
+                    source,
+                    "descrizione_inglese",
+                    "description_en",
+                    "descrizione_completa_en",
+                    "descrizione_completa_inglese",
+                    "descrizione_completa",
+                    "descrizione_seo",
+                    "descrizione",
+                    "description"
+            ));
+        } else {
+            product.setNome(getStringValue(
+                    source,
+                    "titolo_interno",
+                    "titolo_seo",
+                    "nome",
+                    "name",
+                    "titolo_inglese"
+            ));
+
+            product.setDescrizione(getStringValue(
+                    source,
+                    "descrizione_completa",
+                    "descrizione_seo",
+                    "descrizione",
+                    "description",
+                    "description_en"
+            ));
+        }
+
+        product.setImmagineUrl(getStringValue(
+                source,
+                "immagine_url",
+                "immagineUrl",
+                "image_url",
+                "imageUrl",
+                "url_immagine",
+                "urlImmagine",
+                "image",
+                "immagine"
+        ));
+
+        product.setCodiceModello(getStringValue(
+                source,
+                "codice_modello",
+                "codiceModello",
+                "model_code"
+        ));
 
         return product;
     }

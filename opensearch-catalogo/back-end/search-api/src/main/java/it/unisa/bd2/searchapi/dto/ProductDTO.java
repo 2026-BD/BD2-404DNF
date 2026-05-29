@@ -16,6 +16,10 @@ public class ProductDTO {
     private String categoria;
     private Double prezzo;
     private Boolean disponibile;
+    private String immagineUrl;
+    private String descrizione;
+    private String codiceModello;
+    private String lingua;
 
     public ProductDTO() {
     }
@@ -41,56 +45,61 @@ public class ProductDTO {
     public String getId() {
         return id;
     }
-
     public String getEan() {
         return ean;
     }
-
     public String getNome() {
         return nome;
     }
-
     public String getBrand() {
         return brand;
     }
-
     public String getCategoria() {
         return categoria;
     }
-
     public Double getPrezzo() {
         return prezzo;
     }
-
     public Boolean getDisponibile() {
         return disponibile;
     }
-
+    public String getImmagineUrl() {
+        return immagineUrl;
+    }
+    public String getDescrizione() {
+        return descrizione;
+    }
+    public String getCodiceModello() {
+        return codiceModello;
+    }
+    public String getLingua() { return lingua; }
+    public void setImmagineUrl(String immagineUrl) {
+        this.immagineUrl = immagineUrl;
+    }
+    public void setDescrizione(String descrizione) { this.descrizione = descrizione; }
+    public void setCodiceModello(String codiceModello) {
+        this.codiceModello = codiceModello;
+    }
     public void setId(String id) {
         this.id = id;
     }
-
     public void setEan(String ean) {
         this.ean = ean;
     }
-
     public void setNome(String nome) {
         this.nome = nome;
     }
-
     public void setBrand(String brand) {
         this.brand = brand;
     }
-
     public void setCategoria(String categoria) {
         this.categoria = categoria;
     }
-
     public void setPrezzo(Double prezzo) {
         this.prezzo = prezzo;
     }
-
     public void setDisponibile(Boolean disponibile) {
         this.disponibile = disponibile;
     }
+    public void setLingua(String lingua) { this.lingua = lingua; }
 }
